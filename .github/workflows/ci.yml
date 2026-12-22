@@ -16,16 +16,22 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    outputs:
+      is_release: ${{ steps.detect_release.outputs.is_release }}
+      version: ${{ steps.detect_release.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
-      # Задача семинара: добавьте два шага проверки перед сборкой страницы.
+
       - name: Run unit tests
         run: make test
+
       - name: Validate mission data
         run: make check-data
+
       - name: Build Mission Control page
         run: make site report
+
       - name: Upload mission report
         uses: actions/upload-artifact@v4
         with:
@@ -35,9 +41,47 @@ jobs:
             artifacts/
             site/
 
+      - name: Detect release merge
+        id: detect_release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          MSG=$(git log -1 --pretty=%s)
+          echo "Commit message: $MSG"
+          PATTERN='^Merge pull request #[0-9]+ from [^/]+/release/([0-9]+\.[0-9]+\.[0-9]+)$'
+          if [[ "$MSG" =~ $PATTERN ]]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  tag:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.outputs.is_release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Create and push tag
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          TAG="version-${VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
+            echo "Tag $TAG already exists, skipping."
+          else
+            git tag "$TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+
   deploy:
     needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.outputs.is_release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       pages: write
@@ -51,12 +95,15 @@ jobs:
         with:
           name: mission-report
           path: release
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+
       - name: Upload page
         uses: actions/upload-pages-artifact@v4
         with:
           path: release/site
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
